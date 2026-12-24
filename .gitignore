@@ -1,0 +1,22 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Audio & model caches
+work/
+outputs/
+models/
+*.wav
+*.mp3
+*.flac
+*.pth
+*.index
+*.onnx
+*.ckpt
+
+# Secrets / YouTube cookies
+cookies.txt
+*.cookies
+.env

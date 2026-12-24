@@ -1,0 +1,15 @@
+{
+  "_comment": "Optional personal bookmarks for favorite RVC voice models. Add entries with direct Hugging Face or public .zip URLs containing .pth and .index files.",
+  "artists": [
+    {
+      "name": "範例：自訂歌手（請替換為你常用的模型連結）",
+      "tags": [
+        "example",
+        "demo"
+      ],
+      "url": "",
+      "default_pitch": 0,
+      "notes": "可填入 Hugging Face 的 .zip 直連網址或 repo_id"
+    }
+  ]
+}

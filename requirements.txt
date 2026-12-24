@@ -1,0 +1,8 @@
+audio-separator[gpu]>=0.24.0
+yt-dlp>=2025.1.0
+pedalboard>=0.9.10
+huggingface_hub>=0.25.0
+ipywidgets>=7.7.0
+soundfile>=0.12.1
+numpy>=1.24.0
+requests>=2.31.0
