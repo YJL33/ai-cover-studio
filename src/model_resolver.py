@@ -12,7 +12,7 @@ import requests
 class VoiceModelCandidate:
     label: str
     artist_query: str
-    source: str  # "local_cache" | "catalog" | "huggingface" | "direct_url"
+    source: str
     download_url: str
     repo_id: Optional[str] = None
     filename: Optional[str] = None
@@ -25,23 +25,48 @@ def _slugify(text: str) -> str:
     return s.strip("_")[:60] or "voice_model"
 
 
-def list_cached_models(models_dir: Path) -> List[VoiceModelCandidate]:
-    """Return already downloaded/trained models cached in Google Drive / local cache."""
+def sync_trained_models_from_logs(applio_logs_dir: Path, models_dir: Path) -> None:
+    """Sync any trained or checkpointed .pth/.index from Drive applio_logs into models_dir."""
+    if not applio_logs_dir.exists():
+        return
+    for folder in applio_logs_dir.iterdir():
+        if not folder.is_dir():
+            continue
+        pths = sorted(
+            [p for p in folder.glob("*.pth") if not p.name.startswith(("G_", "D_"))],
+            key=lambda p: p.stat().st_mtime,
+            reverse=True,
+        )
+        if not pths:
+            continue
+        dest = models_dir / folder.name
+        dest.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(pths[0], dest / pths[0].name)
+        idxs = sorted(folder.glob("*.index"), key=lambda p: p.stat().st_mtime, reverse=True)
+        if idxs:
+            shutil.copy2(idxs[0], dest / idxs[0].name)
+
+
+def list_cached_models(models_dir: Path, applio_logs_dir: Optional[Path] = None) -> List[VoiceModelCandidate]:
+    if applio_logs_dir is not None:
+        sync_trained_models_from_logs(applio_logs_dir, models_dir)
     results: List[VoiceModelCandidate] = []
     if not models_dir.exists():
         return results
     for folder in sorted(models_dir.iterdir()):
         if not folder.is_dir():
             continue
-        pths = sorted(folder.rglob("*.pth"))
-        # Ignore training checkpoints (G_*.pth / D_*.pth) when selecting inference weights
-        infer_pths = [p for p in pths if not p.name.startswith(("G_", "D_"))]
+        infer_pths = sorted(
+            [p for p in folder.rglob("*.pth") if not p.name.startswith(("G_", "D_"))],
+            key=lambda p: p.stat().st_mtime,
+            reverse=True,
+        )
         if not infer_pths:
             continue
-        idxs = sorted(folder.rglob("*.index"))
+        idxs = sorted(folder.rglob("*.index"), key=lambda p: p.stat().st_mtime, reverse=True)
         results.append(
             VoiceModelCandidate(
-                label=f"[已快取] {folder.name}",
+                label=f"[Google Drive 已就緒] {folder.name} ({infer_pths[0].name})",
                 artist_query=folder.name,
                 source="local_cache",
                 download_url="",
@@ -59,7 +84,6 @@ def search_curated_catalog(query: str, catalog_path: Path) -> List[VoiceModelCan
         data = json.loads(catalog_path.read_text(encoding="utf-8"))
     except Exception:
         return []
-
     q = query.lower().strip()
     matches = []
     for item in data.get("artists", []):
@@ -85,14 +109,12 @@ def search_huggingface_rvc_models(
     max_results: int = 15,
     log: Optional[Callable[[str], None]] = None,
 ) -> List[VoiceModelCandidate]:
-    """Search Hugging Face Hub for public RVC voice models matching the artist name."""
     from huggingface_hub import HfApi
 
     api = HfApi()
     q = artist_query.strip()
     if not q:
         return []
-
     if log:
         log(f"正在 Hugging Face 搜尋「{q}」的 RVC 聲音模型...")
 
@@ -118,18 +140,16 @@ def search_huggingface_rvc_models(
         except Exception:
             continue
 
-        # 1) Look for .zip archives (most community RVC packs bundle .pth + .index in a .zip)
         zip_files = [f for f in files if f.lower().endswith(".zip")]
         for zf in zip_files:
             combined = f"{repo.id}/{zf}".lower()
             if all(tok in combined for tok in q_tokens) or "rvc" in repo.id.lower():
-                url = f"https://huggingface.co/{repo.id}/resolve/main/{zf}"
                 candidates.append(
                     VoiceModelCandidate(
                         label=f"[HF] {repo.id} / {Path(zf).name}",
                         artist_query=q,
                         source="huggingface",
-                        download_url=url,
+                        download_url=f"https://huggingface.co/{repo.id}/resolve/main/{zf}",
                         repo_id=repo.id,
                         filename=zf,
                     )
@@ -137,20 +157,18 @@ def search_huggingface_rvc_models(
                 if len(candidates) >= max_results:
                     break
 
-        # 2) Also support repos that store raw .pth directly (without zipping)
         if not zip_files:
             pth_files = [
                 f for f in files
                 if f.lower().endswith(".pth") and not Path(f).name.startswith(("G_", "D_"))
             ]
             if pth_files:
-                url = f"https://huggingface.co/{repo.id}/resolve/main/{pth_files[0]}"
                 candidates.append(
                     VoiceModelCandidate(
                         label=f"[HF-PTH] {repo.id} / {Path(pth_files[0]).name}",
                         artist_query=q,
                         source="huggingface",
-                        download_url=url,
+                        download_url=f"https://huggingface.co/{repo.id}/resolve/main/{pth_files[0]}",
                         repo_id=repo.id,
                         filename=pth_files[0],
                     )
@@ -166,7 +184,6 @@ def download_and_extract_model(
     models_cache_dir: Path,
     log: Optional[Callable[[str], None]] = None,
 ) -> Tuple[Path, Optional[Path]]:
-    """Download and extract an RVC model into models_cache_dir, returning (pth_path, index_path)."""
     if candidate.source == "local_cache" and candidate.pth_path and candidate.pth_path.exists():
         return candidate.pth_path, candidate.index_path
 
@@ -178,7 +195,6 @@ def download_and_extract_model(
     target_dir = models_cache_dir / folder_name
     target_dir.mkdir(parents=True, exist_ok=True)
 
-    # Check if already extracted in cache
     existing_pths = [p for p in target_dir.rglob("*.pth") if not p.name.startswith(("G_", "D_"))]
     if existing_pths:
         existing_idxs = list(target_dir.rglob("*.index"))
@@ -189,7 +205,6 @@ def download_and_extract_model(
     url = candidate.download_url.strip()
     if not url:
         raise ValueError("模型下載連結為空。")
-
     if log:
         log(f"正在下載聲音模型：{url}")
 
@@ -213,7 +228,7 @@ def download_and_extract_model(
     pths = [p for p in sorted(target_dir.rglob("*.pth")) if not p.name.startswith(("G_", "D_"))]
     if not pths:
         shutil.rmtree(target_dir, ignore_errors=True)
-        raise FileNotFoundError("下載的模型壓縮檔中找不到推論用的 .pth 檔，請換另一個候選模型。")
+        raise FileNotFoundError("下載的模型檔中找不到推論用 .pth，請換另一個候選模型。")
 
     idxs = sorted(target_dir.rglob("*.index"))
     if log:

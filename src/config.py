@@ -16,7 +16,7 @@ class PipelineConfig:
     root_dir: Path = field(default_factory=detect_drive_root)
     applio_dir: Path = field(default_factory=lambda: Path(os.environ.get("APPLIO_DIR", "/content/Applio")))
 
-    # 4B High-Quality 3-stage separation models (downloaded automatically by audio-separator)
+    # 4B High-Quality 3-stage separation models
     vocal_model: str = "model_bs_roformer_ep_317_sdr_12.9755.ckpt"
     karaoke_model: str = "UVR_MDXNET_KARA_2.onnx"
     dereverb_model: str = "Reverb_HQ_By_FoxJoy.onnx"
@@ -38,6 +38,12 @@ class PipelineConfig:
     @property
     def models_cache_dir(self) -> Path:
         p = self.root_dir / "models"
+        p.mkdir(parents=True, exist_ok=True)
+        return p
+
+    @property
+    def applio_logs_dir(self) -> Path:
+        p = self.root_dir / "applio_logs"
         p.mkdir(parents=True, exist_ok=True)
         return p
 

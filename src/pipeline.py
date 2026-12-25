@@ -33,11 +33,9 @@ def generate_ai_cover(
     reverb_wet: float = 0.12,
     log: Optional[Callable[[str], None]] = None,
 ) -> CoverResult:
-    """Full end-to-end AI Cover generation pipeline."""
     work_dir = cfg.root_dir / "_session"
     work_dir.mkdir(parents=True, exist_ok=True)
 
-    # 1. Ingest Song B
     song_wav, song_title, song_hash = prepare_song_input(
         work_dir=work_dir,
         yt_url=yt_url,
@@ -45,18 +43,13 @@ def generate_ai_cover(
         cookies_path=cookies_path,
         log=log,
     )
-
-    # 2. 3-Stage Separation (automatically cached by song_hash)
     stems = separate_song_3stage(song_wav=song_wav, song_hash=song_hash, cfg=cfg, log=log)
-
-    # 3. Resolve & cache Artist A's RVC model (.pth + .index)
     pth_path, index_path = download_and_extract_model(
         candidate=candidate,
         models_cache_dir=cfg.models_cache_dir,
         log=log,
     )
 
-    # 4. Run Headless RVC Voice Conversion
     ai_lead_wav = work_dir / f"{song_hash}_{pth_path.stem}_p{pitch}.wav"
     run_rvc_inference(
         input_wav=stems.dry_lead,
@@ -69,9 +62,7 @@ def generate_ai_cover(
         log=log,
     )
 
-    # 5. Studio Auto-Mix
-    artist_tag = pth_path.stem[:30]
-    out_base = cfg.outputs_dir / f"{song_title}_by_{artist_tag}"
+    out_base = cfg.outputs_dir / f"{song_title}_by_{pth_path.stem[:30]}"
     out_mp3, out_wav = mix_ai_cover(
         ai_lead_wav=ai_lead_wav,
         instrumental_wav=stems.instrumental,
@@ -84,13 +75,7 @@ def generate_ai_cover(
         keep_backing=keep_backing,
         log=log,
     )
-
-    return CoverResult(
-        mp3_path=out_mp3,
-        wav_path=out_wav,
-        song_hash=song_hash,
-        song_title=song_title,
-    )
+    return CoverResult(mp3_path=out_mp3, wav_path=out_wav, song_hash=song_hash, song_title=song_title)
 
 
 def build_dataset_and_train_artist(
@@ -99,10 +84,9 @@ def build_dataset_and_train_artist(
     yt_urls: Optional[List[str]] = None,
     local_files: Optional[List[Path]] = None,
     cookies_path: Optional[Path] = None,
-    epochs: int = 250,
+    epochs: int = 150,
     log: Optional[Callable[[str], None]] = None,
 ):
-    """Method B: Prepare clean dry acapella dataset from 3-5 songs and train a new RVC voice model."""
     work_dir = cfg.root_dir / "_train_prep" / artist_name
     dataset_dir = cfg.datasets_dir / artist_name
     dataset_dir.mkdir(parents=True, exist_ok=True)
@@ -113,9 +97,6 @@ def build_dataset_and_train_artist(
             inputs.append(("url", u.strip()))
     for f in (local_files or []):
         inputs.append(("file", Path(f)))
-
-    if not inputs:
-        raise ValueError("請提供至少 1～5 首歌手 A 的歌曲連結或音檔作為訓練素材。")
 
     for idx, (kind, val) in enumerate(inputs, start=1):
         if log:
@@ -128,13 +109,17 @@ def build_dataset_and_train_artist(
             log=log,
         )
         stems = separate_song_3stage(song_wav=song_wav, song_hash=song_hash, cfg=cfg, log=log)
-        dest_wav = dataset_dir / f"{idx:02d}_{title}_dry.wav"
-        shutil.copy2(stems.dry_lead, dest_wav)
+        shutil.copy2(stems.dry_lead, dataset_dir / f"{idx:02d}_{title}_dry.wav")
+
+    model_log_dir = cfg.applio_dir / "logs" / artist_name
+    if not (model_log_dir / "extracted").exists() and not list(dataset_dir.glob("*.wav")):
+        raise ValueError("Google Drive 尚無此歌手的訓練素材，請至少上傳 1～5 首音檔。")
 
     return train_artist_model_headless(
         model_name=artist_name,
         dataset_dir=dataset_dir,
         cfg=cfg,
         epochs=epochs,
+        save_every_epoch=25,
         log=log,
     )
